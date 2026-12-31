@@ -535,7 +535,6 @@ end
 ---@return boolean
 function yewscript:Step(iterations)
     local function run()
-        GlobalCounter = GlobalCounter + 1
         yewscript.CurrentLine = yewscript.CurrentLine + 1
         if yewscript.Compiled[yewscript.CurrentLine] then
             local func = yewscript.Compiled[yewscript.CurrentLine]
