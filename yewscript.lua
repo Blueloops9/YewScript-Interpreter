@@ -1,17 +1,18 @@
 -- Made by blueloops9
--- Should support almost every major feature, the only one I can think of that isn't implemented is vector math
+-- Supports version 2.0.1 at a minimum level
 
 local yewscript = {}
 
 ---Separates `Str` by `Sep`
----@param Str string
----@param Sep string
+---@param str string
+---@param sep string
+---@param proc function?
 ---@return string[]
-local function split(Str, Sep)
+local function split(str, sep, proc)
     local out,len = {},1
     
-    for I in string.gmatch(Str,"([^"..Sep.."]+)") do
-        out[len]=I
+    for I in string.gmatch(str,"([^"..sep.."]+)") do
+        out[len] = proc and proc(I) or I
         len=len+1
     end
     
@@ -45,16 +46,16 @@ end
 ---@param str string
 ---@return number | table | string?
 function yewscript.yewtolua(str)
-    if str:find(";") then
-        return split(str, ";")
-    elseif str:find(":") then
+    if str:sub(1,1) == ":" then
         local decoded, out = split(str, ":"), {}
 
         for i = 1, #decoded, 2 do
-            out[decoded[i]] = decoded[i+1]
+            out[decoded[i]] = yewscript.yewtolua(decoded[i+1])
         end
 
         return out
+    elseif str:find(";") then
+        return split(str, ";", yewscript.yewtolua)
     elseif str == "nil" then
         return nil
     else
@@ -149,6 +150,25 @@ yewscript.Operators = {
     ["<"] = function(x, y)return x < y and y or x end,
 }
 
+yewscript.VectorOperators = {
+    ["+"] = function(x, y)return {x[1] + y[1], x[2] + y[2], x[3] + y[3]} end,
+    ["-"] = function(x, y)return {x[1] - y[1], x[2] - y[2], x[3] - y[3]} end,
+    ["*"] = function(x, y)
+        if type(y) == "number" then 
+            return {x[1] * y, x[2] * y, x[3] * y}
+        else
+            return {x[1] * y[1], x[2] * y[2], x[3] * y}
+        end
+    end,
+    ["\\"] = function(x, y)
+        if type(y) == "number" then 
+            return {x[1] / y, x[2] / y, x[3] / y}
+        else
+            return {x[1] / y[1], x[2] / y[2], x[3] / y[3]}
+        end
+    end,
+}
+
 yewscript.LogicOperators = {
     ["<"] = function(x, y)return x < y end,
     [">"] = function(x, y)return x > y end,
@@ -236,7 +256,7 @@ yewscript.loopstack, yewscript.ifstack, yewscript.ifbranches = {}, {}, {}
 
 yewscript.Instructions = {
     ["reset"] = function()return function()yewscript:Reset()end end,
-    ["goto"] = function()return function(line)yewscript.CurrentLine = line - 1 end end,
+    ["goto"] = function()return function(line)yewscript.CurrentLine = line end end,
     ["errmode"] = function()return function(errormode)yewscript.Errormode = errormode == 1 end end,
     ["for"] = function()return function(array)
         table.insert(yewscript.loopstack, {yewscript.CurrentLine, 1, #array, array})
@@ -266,7 +286,7 @@ yewscript.Instructions = {
             pos = 1
         end
 
-        table.remove(variable, pos)
+        table.remove(yewscript.Variables[variable], pos)
     end end,
     ["loop"] = function()return function(num)
         table.insert(yewscript.loopstack, {yewscript.CurrentLine, 1, num})
@@ -377,12 +397,16 @@ function yewscript:Compile(code)
         if command:sub(1, 1) == "-" then -- Comment
             table.insert(yewscript.Compiled, function()end)
         elseif yewscript.Operators[command:sub(2, 2)] then -- Math operation
-            local operation = yewscript.Operators[command:sub(2, 2)]
+            local operator = command:sub(2, 2)
 
             local variable, data = command:sub(1,1), command:sub(3, -1)
 
             table.insert(yewscript.Compiled, function()
                 local a, b = yewscript.Variables[variable], yewscript.getDataWIndex(data)
+
+                local operation = type(a) == "table" and yewscript.VectorOperators[operator] or yewscript.Operators[operator]
+
+
                 yewscript.Variables[variable] = operation(
                     tonumber(a) or a,
                     tonumber(b) or b
