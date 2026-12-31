@@ -63,19 +63,53 @@ function yewscript.yewtolua(str)
     end
 end
 
+---Checks if string is a variable
+---@param str string
+---@return boolean
+function yewscript.isVariable(str)
+    local index = split(str, "'")
+
+    local hasIndex = #index > 1
+
+    if hasIndex then
+        str = index[1]
+    end
+
+    if #str == 1 then
+        local character = string.byte(str)
+
+        if character > 64 and character < 91 then
+            return true
+        end
+    end
+
+    return false
+end
+
+---Check if string is a Keyword
+---@param str string
+---@return string?
+function yewscript.isKeyword(str)
+    local index = split(str, "'")
+
+    local hasIndex = #index > 1
+
+    if hasIndex then
+        str = index[1]
+    end
+
+    for _, Keyword in pairs(yewscript.sortedKeywords) do
+        if str:sub(1, #Keyword[1]) == Keyword[1] then
+            return Keyword[1]
+        end
+    end
+end
+
 ---Parses variable/data into a lua type
 ---@param str string
 ---@return number | table | string?
 function yewscript.getData(str)
-    if #str == 1 then
-        local character = string.byte(str)
-        
-        if character > 64 and character < 91 then
-            return yewscript.Variables[str]
-        end
-    end
-
-    return yewscript.yewtolua(str)
+    return yewscript.isVariable(str) and yewscript.Variables[str] or yewscript.yewtolua(str)
 end
 
 ---Parses variable/keyword/data into a lua type, handles arguments as well
@@ -277,9 +311,13 @@ yewscript.Instructions = {
         end
     end end,
     ["insert"] = function(variable)return function(_, data, pos)
-        table.insert(yewscript.Variables[variable], pos or #yewscript.Variables[variable] + 1, data)
+        if type(yewscript.Variables[variable]) ~= "table" then yewscript.Variables[variable] = {yewscript.Variables[variable]} end
+        
+        yewscript.Variables[variable][pos or #yewscript.Variables[variable] + 1] = data
     end end,
     ["remove"] = function(variable)return function(_, pos)
+        if type(yewscript.Variables[variable]) ~= "table" then yewscript.Variables[variable] = {yewscript.Variables[variable]} end
+
         if pos == 0 then
             pos = #yewscript.Variables[variable]
         elseif pos == -1 then
@@ -305,16 +343,18 @@ yewscript.Instructions = {
                 operation, a, b = func, stringSplit[1], stringSplit[2]
             end
         end
+
+        local aCache, bCache
+
+        if not yewscript.isVariable(a) then aCache = yewscript.getData(a) end
+        if not yewscript.isVariable(b) then bCache = yewscript.getData(b) end
         
         return function()
             if not operation( -- comparisons are slow due to types not existing
-                yewscript.getData(a),
-                yewscript.getData(b)) then
-                if branch[2] then
-                    yewscript.CurrentLine = branch[2]
-                else
-                    yewscript.CurrentLine = branch[1]
-                end
+                aCache or yewscript.Variables[a],
+                bCache or yewscript.Variables[b]) then
+
+                yewscript.CurrentLine = branch[2] and branch[2] or branch[1]
             end
         end
     end,
@@ -334,7 +374,7 @@ yewscript.Instructions = {
     ["end"] = function()
         local len = #yewscript.ifstack
         yewscript.ifbranches[yewscript.ifstack[len]][1] = yewscript.CurrentLine
-        table.remove(yewscript.ifstack, 1)
+        table.remove(yewscript.ifstack, len)
         
         return function()end
     end,
@@ -395,21 +435,56 @@ function yewscript:Compile(code)
         yewscript.CurrentLine = line
 
         if command:sub(1, 1) == "-" then -- Comment
-            table.insert(yewscript.Compiled, function()end)
+            table.insert(yewscript.Compiled, false)
         elseif yewscript.Operators[command:sub(2, 2)] then -- Math operation
             local operator = command:sub(2, 2)
 
             local variable, data = command:sub(1,1), command:sub(3, -1)
 
+            local isKeyword = yewscript.isKeyword(data)
+            local doCheck = yewscript.isVariable(data) or isKeyword
+    
+            local cache
+            if not doCheck then
+                cache = yewscript.getDataWIndex(data)
+            end
+
+            local eval = function() return cache end
+
+            if doCheck then
+                local cache = split(data, "'")
+                local check = {}
+
+                local var = cache[1]
+                table.remove(cache, 1)
+
+                for index, val in pairs(cache) do
+                    if yewscript.isVariable(val) then
+                        check[index] = val
+                    end
+                end
+
+                if not isKeyword then
+                    eval = function() return check[1] and yewscript.Variables[var][yewscript.Variables[check[1]]] or (cache[1] and yewscript.Variables[var][cache[1]] or yewscript.Variables[var]) end
+                else
+                    eval = function()
+                        for index, val in pairs(check) do
+                            cache[index] = yewscript.Variables[val]
+                        end
+
+                        return yewscript.Keywords[isKeyword](unpack(cache))
+                    end
+                end
+            end
+
             table.insert(yewscript.Compiled, function()
-                local a, b = yewscript.Variables[variable], yewscript.getDataWIndex(data)
+                local a, b = yewscript.Variables[variable], cache or eval()
 
                 local operation = type(a) == "table" and yewscript.VectorOperators[operator] or yewscript.Operators[operator]
 
-
                 yewscript.Variables[variable] = operation(
-                    tonumber(a) or a,
-                    tonumber(b) or b
+                    a,
+                    b
                 )
             end)
         else -- Instruction
@@ -417,9 +492,34 @@ function yewscript:Compile(code)
                 local instruction, func = unpack(pair)
 
                 if command:sub(1, #instruction) == instruction then
-                    local arguments = split(command:sub(#instruction + 1, -1), "'")
 
-                    table.insert(yewscript.Compiled, {func(unpack(arguments)), arguments})
+                    local arguments = split(command:sub(#instruction + 1, -1), "'")
+                    local cache = {}
+                    local doCheck = {}
+
+                    for index, value in pairs(arguments) do
+                        local argument
+                        
+                        if yewscript.isVariable(value) then
+                            doCheck[index] = value
+                        else
+                            local data = yewscript.yewtolua(value)
+                            argument = data
+                        end
+
+                        cache[index] = argument
+                    end
+
+                    local function eval()
+                        for index, variable in pairs(doCheck) do
+                            cache[index] = yewscript.Variables[variable]
+                        end
+                        
+                        return cache
+                    end
+
+
+                    table.insert(yewscript.Compiled, {func(unpack(arguments)), eval})
 
                     break
                 end
@@ -435,20 +535,17 @@ end
 ---@return boolean
 function yewscript:Step(iterations)
     local function run()
+        GlobalCounter = GlobalCounter + 1
         yewscript.CurrentLine = yewscript.CurrentLine + 1
         if yewscript.Compiled[yewscript.CurrentLine] then
             local func = yewscript.Compiled[yewscript.CurrentLine]
 
-            if type(func) == "function" then -- Standalone
-                func()
-            else -- Arguments
-                local args = {}
-
-                for i, v in pairs(func[2]) do
-                    args[i] = yewscript.getData(v)
+            if func then
+                if type(func) == "table" then
+                    func[1](unpack(func[2]()))
+                else
+                    func()
                 end
-                
-                func[1](unpack(args))
             end
         else
             return false
@@ -463,7 +560,7 @@ function yewscript:Step(iterations)
         else
             local returning
 
-            local success, result, a = pcall(function()
+            pcall(function()
                 returning = run()
             end)
 
@@ -471,7 +568,7 @@ function yewscript:Step(iterations)
         end
     end
 
-    return true
+    return false
 end
 
 

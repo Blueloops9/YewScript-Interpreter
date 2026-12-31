@@ -1,4 +1,4 @@
-local code = [[A=1;:test::cool:/B=A'2/B=B'test/printB]]
+local code = [[printHello world]]
 
 local yewscript = require("yewscript")
 
